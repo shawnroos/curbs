@@ -1085,7 +1085,69 @@ html.atlas-dialog-open body{overflow:hidden!important}
  .instrument-download{gap:8px}
 }
 
-</style></head>
+</style><script type="module">
+// Share the DRMS GoatCounter dashboard, not its page and event names.
+function startAtlasStats() {
+  if (location.origin !== 'https://curbs.shawnroos.com') return
+  if (navigator.globalPrivacyControl || navigator.doNotTrack === '1' || navigator.webdriver) return
+
+  const counted = new Set()
+  async function count(label) {
+    if (counted.has(label)) return
+    counted.add(label)
+    const event = label !== '/curbs'
+    const query = new URLSearchParams({p: event ? 'curbs: ' + label : label, e: String(event)})
+    try {
+      await fetch('https://roos.goatcounter.com/count?' + query, {
+        mode: 'no-cors', credentials: 'omit', referrerPolicy: 'no-referrer',
+        cache: 'no-store', keepalive: true
+      })
+    } catch {
+      // A blocked counter must never interrupt the performance.
+    }
+  }
+
+  // Automatic score notes, rain and the guide never call note().
+  function note(source, instrument, preset) {
+    count('played')
+    count('instrument: ' + instrument)
+    count(source + ': ' + instrument + (preset ? ' / ' + preset : ''))
+  }
+
+  // The score clock wraps and can be scrubbed. AudioContext time stops on suspension.
+  const milestones = [15, 60]
+  let elapsed = 0
+  let started
+  let timer
+  function transport(active, context, scheduledStart) {
+    clearTimeout(timer)
+    const now = context.currentTime
+    if (started !== undefined) elapsed += Math.max(0, now - started)
+    started = active ? scheduledStart : undefined
+    while (elapsed >= milestones[0]) count('listen-' + milestones.shift() + 's')
+    if (!active) return
+    count('played')
+    count('play')
+    if (milestones.length) {
+      const delay = milestones[0] - elapsed + started - now
+      timer = setTimeout(() => transport(true, context, context.currentTime), Math.max(250, delay * 1000))
+    }
+  }
+
+  document.addEventListener('click', event => {
+    const link = event.target.closest('a.instrument-file[download]')
+    if (!link || event.defaultPrevented) return
+    const file = link.getAttribute('href')
+    if (!/^(Curbs-and-Koppies|TINES|B3K|STRUNG|BREATH)\.zip$/.test(file)) return
+    count('download: ' + file)
+    if (counted.has('played')) count('played-then-downloaded')
+  })
+  globalThis.atlasStats = {note, transport}
+  count('/curbs')
+}
+
+startAtlasStats()
+</script></head>
 <body data-stock="Carbon">
 <main><canvas aria-label="Play Cape Town. Tap or drag across transit routes for electric piano, streets for organ, contours for strings or buildings for woodwinds. You can also select an instrument and play the Tracker pads."></canvas>
 
@@ -1962,6 +2024,11 @@ async function press(id,n,touch,i=instrument,velocity=.72) {
     if (!audible(i) || (held.get(id)!==key && (preview || performance.now()-key.born>350))) return
     synth.port.postMessage({type:'key',part:i,key:n,velocity})
     key.sounding=true
+    if (preview) {
+      globalThis.atlasStats?.note('preset', instrumentNames[i], ensemble.banks[i][selections[i].index].name)
+    } else {
+      globalThis.atlasStats?.note(touch ? 'map' : 'keyboard', instrumentNames[i])
+    }
     key.releaseAfter=performance.now()+(preview ? 0 : 80)
     if (held.get(id)!==key) lift(key)
   } catch(error) {
@@ -2118,6 +2185,7 @@ function progress(t) {
 
 function state(active) {
   playing=active
+  globalThis.atlasStats?.transport(active, ac, start + at)
   play.textContent=active?'Pause':'Play'
   play.classList.toggle('on',active)
   transportButton.setAttribute('aria-label',play.textContent)
